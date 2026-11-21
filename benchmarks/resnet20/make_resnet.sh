@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Siddharth Jayashankar. All rights reserved.
+export CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES:-89}"
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -58,7 +59,7 @@ CERIUM_DIR="outputs"
 
 compile_all "relu" $CERIUM_DIR $CERIUM_DIR/compiled
 
-for gpus in 1 2 4 8; do
+for gpus in 1; do
     compile_all "bootstrap_32K_33_${gpus}gpus" $CERIUM_DIR $CERIUM_DIR/compiled
     compile_all "main_${gpus}gpus" $CERIUM_DIR $CERIUM_DIR/compiled
 done
