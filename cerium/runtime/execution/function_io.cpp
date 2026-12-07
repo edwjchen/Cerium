@@ -41,6 +41,7 @@
 #include <execution>
 #include <optional>
 #include <thread>
+#include <unordered_set>
 
 #include <dlfcn.h>
 
@@ -141,6 +142,37 @@ RuntimeIOEntry parse_runtime_io(const std::string &line) {
   return entry;
 }
 
+} // namespace
+
+namespace {
+// Cross-level per-limb keys (CERIUM_CROSS_LEVEL_KEYS=1).
+//
+// A per-limb key (one RNS prime per digit, one special prime) for digit d at level L is an
+// encryption of zero over primes 0..L-1 plus the special prime, with P*s' added on prime d only.
+// Every limb is independent of L, so its first l limbs (and the special limb) are a valid key at
+// any level l <= L for the same (type, rotation, digit). With the flag set, every per-limb key
+// is read from the highest level the program asks for, and the device copy holds each of its
+// limbs once.
+bool cross_level_keys_enabled() {
+  const char *v = std::getenv("CERIUM_CROSS_LEVEL_KEYS");
+  return v != nullptr && std::string(v) != "0" && std::string(v) != "";
+}
+
+// Canonical id of a per-limb key without its level, or "" for any other key.
+// key_type: the listing's evalkey type (0 mul, 1 rot, 2 conj, 6 inverse rot are per-level
+// switch keys; 3 and 5, the bootstrap's, overload the level and are left alone).
+std::string cross_level_canon(int key_type, uint32_t extension_size,
+                              const std::vector<uint64_t> &digit_partition,
+                              int32_t rotation_amount) {
+  if (key_type != 0 && key_type != 1 && key_type != 2 && key_type != 6) {
+    return "";
+  }
+  if (extension_size != 1 || digit_partition.size() != 1) {
+    return "";
+  }
+  return std::to_string(key_type) + ":" + std::to_string(rotation_amount) +
+         ":" + std::to_string(digit_partition.at(0));
+}
 } // namespace
 
 CeriumFunction::EvalkeyInfo::EvalkeyInfo(std::string key_info) {
@@ -245,6 +277,24 @@ void CeriumFunction::handle_evalkey_stream(std::ifstream &input_file,
 
   std::reverse(evk_ids.begin(), evk_ids.end());
 
+  // Cross-level per-limb keys: map each per-limb key to the same key at the highest level used.
+  std::unordered_map<std::string, std::pair<uint32_t, std::string>> top_key;
+  const bool cross_level = cross_level_keys_enabled();
+  if (cross_level) {
+    for (auto &id : evk_ids) {
+      const auto &info = evalkey_entries.at(id).at(0).info;
+      auto canon = cross_level_canon(static_cast<int>(info.key_type), info.extension_size, info.digit_partition, info.rotation_amount);
+      if (canon.empty()) {
+        continue;
+      }
+      auto it = top_key.find(canon);
+      if (it == top_key.end() || it->second.first < info.level) {
+        top_key[canon] = {info.level, info.id};
+      }
+    }
+  }
+  size_t aliased_keys = 0;
+
   for (auto i = 0; i < evk_ids.size(); i++) {
 
     const auto &evk_entry = evalkey_entries.at(evk_ids.at(i));
@@ -253,10 +303,33 @@ void CeriumFunction::handle_evalkey_stream(std::ifstream &input_file,
     auto &evk_info = parse.info;
     std::pair<RnsPolynomialPtr, RnsPolynomialPtr> evk;
 
+    std::string source_id = evk_info.id;
+    if (cross_level) {
+      auto canon = cross_level_canon(static_cast<int>(evk_info.key_type), evk_info.extension_size, evk_info.digit_partition, evk_info.rotation_amount);
+      if (!canon.empty()) {
+        const auto &top = top_key.at(canon);
+        if (top.second != evk_info.id) {
+          // Only the level's own primes and the (shared) special prime may be read.
+          const auto num_rns = context_.num_rns_bases();
+          for (auto &parse_ : evk_entry) {
+            for (auto &rns_base : parse_.rns_base_ids) {
+              if (!(rns_base < evk_info.level || rns_base == num_rns - 1)) {
+                throw std::runtime_error(
+                    "cross-level key: unexpected prime " +
+                    std::to_string(rns_base) + " in " + evk_info.id);
+              }
+            }
+          }
+          source_id = top.second;
+          aliased_keys++;
+        }
+      }
+    }
+
     try {
-      evk = evalkeys.at(evk_info.id);
+      evk = evalkeys.at(source_id);
     } catch (const std::out_of_range &err) {
-      throw std::runtime_error("Evalkey not found: " + evk_info.id);
+      throw std::runtime_error("Evalkey not found: " + source_id);
     }
 
     for (auto &parse_ : evk_entry) {
@@ -278,6 +351,12 @@ void CeriumFunction::handle_evalkey_stream(std::ifstream &input_file,
         program_memory_.insert({term_name, limb});
       }
     }
+  }
+  if (cross_level) {
+    LOG(logger, INFO) << "Cross-level keys: " << aliased_keys << " of "
+                      << evk_ids.size() << " evalkeys read from a higher level ("
+                      << top_key.size() << " per-limb keys held)\n"
+                      << std::flush;
   }
   CUDA::deviceSynchronize();
 };
@@ -739,8 +818,14 @@ void CeriumFunction::copy_inputs_to_device(
     return parse_runtime_io(line);
   };
 
+  // With cross-level keys several evalkey terms name the same host limb: copy it to the
+  // device once and size the pool by distinct limbs.
+  const bool dedupe_keys = cross_level_keys_enabled();
+  std::vector<std::unordered_map<const Limb *, decltype(program_memory_local_)::value_type::mapped_type>>
+      device_key_limbs(num_partitions);
   auto calculate_input_size = [&](std::ifstream &input_file, const size_t tid) {
     std::size_t memory_size = 0;
+    std::unordered_set<const Limb *> seen_key_limbs;
     std::string line;
     bool completed = false;
     while (std::getline(input_file, line)) {
@@ -761,7 +846,17 @@ void CeriumFunction::copy_inputs_to_device(
         elt_size = 2 * std::stoul(type.substr(type.find(":") + 1));
         elt_size = std::max(32UL, elt_size);
       }
-      memory_size += (rns_base_ids.size() * elt_size * sizeof(Limb::Element_t));
+      size_t limbs = rns_base_ids.size();
+      if (dedupe_keys && var == "K") {
+        limbs = 0;
+        for (auto &rns_base : rns_base_ids) {
+          auto term_name = term + "(" + std::to_string(rns_base) + ")";
+          if (seen_key_limbs.insert(program_memory_.at(term_name).get()).second) {
+            limbs++;
+          }
+        }
+      }
+      memory_size += (limbs * elt_size * sizeof(Limb::Element_t));
     }
     if (!completed) {
       throw std::logic_error("Unexpected EOF");
@@ -806,6 +901,13 @@ void CeriumFunction::copy_inputs_to_device(
                                             coeff_count, rns_base, true);
         } else { 
           limb = program_memory_.at(term_name);
+          if (dedupe_keys && var == "K") {
+            auto found = device_key_limbs[tid].find(limb.get());
+            if (found != device_key_limbs[tid].end()) {
+              program_memory_local_[tid].insert({term_name, found->second});
+              continue;
+            }
+          }
         }
         auto limb_size = std::max(32UL, limb->size());
         auto device_ptr =
@@ -819,6 +921,9 @@ void CeriumFunction::copy_inputs_to_device(
         }
         auto device_limb = std::make_shared<LimbT>(
             std::move(device_ptr), limb->size(), limb->rns_base_id(), true);
+        if (dedupe_keys && var == "K") {
+          device_key_limbs[tid].insert({limb.get(), device_limb});
+        }
         program_memory_local_[tid].insert({term_name, device_limb});
       }
     }
