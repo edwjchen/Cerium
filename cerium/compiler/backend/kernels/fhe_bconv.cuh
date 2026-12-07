@@ -101,21 +101,35 @@ convert(const uint32_t * __restrict__  inputs, uint32_t * __restrict__ output,
         const uint32_t * __restrict__ baseConversionFactors, const uint32_t * __restrict__ outputModuli,
         const uint32_t * __restrict__ barrettRatio, const uint32_t * __restrict__ barrettK) {
   extern __shared__ uint32_t factors[];
+  // Table layout: NUM_OUTPUT_BASES x NUM_INPUT_BASES factors [q_hat_i]_{p},
+  // then per input basis i: [q_hat_i^{-1}]_{q_i}, q_i, barrett ratio of q_i.
   const size_t factor_count = NUM_INPUT_BASES * NUM_OUTPUT_BASES;
-  const size_t aligned_factor_count = (factor_count / 32 + 1) * 32;
+  const size_t table_count = factor_count + 3 * NUM_INPUT_BASES;
+  const size_t aligned_factor_count = (table_count / 32 + 1) * 32;
   uint32_t *input_cache = &factors[aligned_factor_count];
+  const uint32_t *in_inv = &factors[factor_count];
+  const uint32_t *in_mod = &factors[factor_count + NUM_INPUT_BASES];
+  const uint32_t *in_mu = &factors[factor_count + 2 * NUM_INPUT_BASES];
 
   // Stage the base-conversion table in shared memory once per block.
-  for (size_t i = threadIdx.x; i < factor_count; i += blockDim.x) {
+  for (size_t i = threadIdx.x; i < table_count; i += blockDim.x) {
     factors[i] = ld_global_u32_evict_last(&baseConversionFactors[i]);
   }
+  __syncthreads();
 
-// Cache the coefficient stripe from each input basis for reuse by the inner
-// accumulation loop.
+// Cache the coefficient stripe from each input basis, scaled to
+// [x_i * q_hat_i^{-1}]_{q_i}. Fast base conversion needs this reduction mod
+// q_i before the sum; folding q_hat_i^{-1} into the output factor instead
+// leaves an overflow of about q_i * Q_digit (not < #inputs * Q_digit) in the
+// result, which is harmless for one-prime digits (q_hat = 1) and a ~1e8 error
+// blow-up for any multi-prime digit.
 #pragma unroll
   for (size_t basis_idx = 0; basis_idx < NUM_INPUT_BASES; basis_idx++) {
-    input_cache[threadIdx.x + basis_idx * blockDim.x] = ld_nc_global_u32(
+    const uint32_t x = ld_nc_global_u32(
         &inputs[threadIdx.x + blockIdx.x * blockDim.x + basis_idx * LENGTH]);
+    input_cache[threadIdx.x + basis_idx * blockDim.x] = barrett_reduce_u64_u32(
+        static_cast<uint64_t>(x) * in_inv[basis_idx], in_mod[basis_idx],
+        in_mu[basis_idx]);
   }
   __syncthreads();
 

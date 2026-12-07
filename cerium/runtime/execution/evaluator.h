@@ -38,7 +38,7 @@ public:
     size_t MAX_INPUT_LIMBS = 48;
     size_t MAX_OUTPUT_LIMBS = 64;
     LimbT::Element_t *ptr = nullptr;
-    base_change_factors_.resize(MAX_LIMBS * MAX_LIMBS);
+    base_change_factors_.resize(MAX_LIMBS * MAX_LIMBS + 3 * MAX_LIMBS);
     input_limbs_ptr_ =
         DevicePointer<LimbT::Element_t>(MAX_INPUT_LIMBS * coeff_count_);
     output_limbs_ptr_ =
