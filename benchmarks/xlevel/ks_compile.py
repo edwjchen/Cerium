@@ -16,6 +16,7 @@ ap.add_argument("--vregs", type=int, default=2048)
 ap.add_argument("--bits", type=int, default=56)
 ap.add_argument("--bcus", type=int, default=64)
 ap.add_argument("--prefix", default="outputs/")
+ap.add_argument("--paths", default="fine,coarse")
 a = ap.parse_args()
 levels = sorted({int(x) for x in a.levels.split(",")}, reverse=True)
 amounts = [int(x) for x in a.amounts.split(",")]
@@ -32,7 +33,7 @@ with program:
                 x = x.modswitch()
                 lvl -= 1
             for k in amounts:
-                for path in ("fine", "coarse"):
+                for path in a.paths.split(","):
                     n = f"{path}_{L}_{k}"
                     Output(n, x.rotate2(k) if path == "fine" else (x << k))
                     outs.append({"name": n, "level": L, "amount": k, "path": path})

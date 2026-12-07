@@ -57,14 +57,15 @@ enc_in = io_gen.generate_ciphertext_inputs(f"{fdir}/program_inputs",
                                            cerium_runtime.RawInputsWrapper({"x": (xv.astype(np.complex128), scale)}), enc_ctx)
 fn.copy_ciphertext_inputs_to_gpu(f"{fdir}/inputs", 1, enc_in)
 loaded_mib = gpu_used()
-r, w = os.pipe(); saved = os.dup(1); sys.stdout.flush(); os.dup2(w, 1)
+import tempfile
+tf = tempfile.TemporaryFile(); saved = os.dup(1); sys.stdout.flush(); os.dup2(tf.fileno(), 1)
 try:
     program.run()
+    outs = fn.get_program_outputs()
 finally:
-    sys.stdout.flush(); os.dup2(saved, 1); os.close(w)
-log = os.read(r, 1 << 20).decode(errors="replace"); os.close(r)
+    sys.stdout.flush(); os.dup2(saved, 1)
+tf.seek(0); log = tf.read().decode(errors="replace"); tf.close()
 m = re.findall(r"Average Execution Time = ([0-9.]+) milliseconds", log)
-outs = fn.get_program_outputs()
 errs = {}
 for o in meta["outputs"]:
     z = np.real(np.array(encryptor.decrypt_and_decode(outs[o["name"]], scale)))
