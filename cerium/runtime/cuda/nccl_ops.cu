@@ -188,7 +188,9 @@ void ncclInit(const size_t devices) {
 
   ncclConfig_t nccl_config = NCCL_CONFIG_INITIALIZER;
   nccl_config.blocking = 0;
+#if NCCL_VERSION_CODE >= NCCL_VERSION(2, 27, 0)
   nccl_config.collnetEnable = 1;
+#endif
   // NCCL_CTA_POLICY_ZERO to enable zero-CTA optimization whenever possible
   // nccl_config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
   // nccl_config.CTAPolicy = NCCL_CTA_POLICY_EFFICIENCY;
