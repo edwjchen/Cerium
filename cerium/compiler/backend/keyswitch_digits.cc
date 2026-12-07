@@ -17,7 +17,53 @@
 
 #include <string>
 #include <cstdlib>
+#include <map>
+#include <optional>
+#include <stdexcept>
 #include <algorithm>
+
+namespace {
+// Parsed once: level -> digits, with -1 as the "*" default.
+const std::map<int, int> &dnum_table() {
+  static const std::map<int, int> table = [] {
+    std::map<int, int> t;
+    if (const char *loc = std::getenv("CERIUM_KS_DNUM_LOC")) {
+      if (std::atoi(loc) > 0) t[-1] = std::atoi(loc);
+    }
+    if (const char *e = std::getenv("CERIUM_KS_DNUM_TABLE")) {
+      std::string spec(e);
+      size_t pos = 0;
+      while (pos < spec.size()) {
+        size_t end = spec.find(',', pos);
+        if (end == std::string::npos) end = spec.size();
+        std::string item = spec.substr(pos, end - pos);
+        size_t colon = item.find(':');
+        if (colon == std::string::npos) {
+          throw std::invalid_argument("CERIUM_KS_DNUM_TABLE entry '" + item +
+                                      "' is not <level>:<digits>");
+        }
+        std::string lv = item.substr(0, colon);
+        int digits = std::stoi(item.substr(colon + 1));
+        if (digits <= 0) {
+          throw std::invalid_argument("CERIUM_KS_DNUM_TABLE digits must be > 0");
+        }
+        t[lv == "*" ? -1 : std::stoi(lv)] = digits;
+        pos = end + 1;
+      }
+    }
+    return t;
+  }();
+  return table;
+}
+
+std::optional<uint16_t> dnum_override(uint16_t level) {
+  const auto &t = dnum_table();
+  auto it = t.find(level);
+  if (it == t.end()) it = t.find(-1);
+  if (it == t.end()) return std::nullopt;
+  return static_cast<uint16_t>(std::min<int>(std::max(it->second, 1), level));
+}
+} // namespace
 
 namespace Cerium {
 namespace Backend {
@@ -551,14 +597,17 @@ get_keyswitch_dnum_aggregation_28bit(uint16_t level, uint32_t mod_partitions,
 std::pair<uint16_t, uint16_t>
 get_keyswitch_dnum_broadcast_28bit(uint16_t level, uint32_t mod_partitions,
                                    uint32_t current_partition_size) {
-  // Probe hook: CERIUM_KS_DNUM_LOC=<d> forces d digits (strided) on the
-  // single-partition broadcast path, for the coarse key-switch error probe.
-  if (const char *e = std::getenv("CERIUM_KS_DNUM_LOC")) {
-    int d = std::atoi(e);
-    if (d > 0 && current_partition_size == 1)
-      return std::pair<uint16_t, uint16_t>(1, std::min<int>(d, level));
+  // Per-level digit counts for the coarse (broadcast) key switch, chosen by
+  // the planner: CERIUM_KS_DNUM_TABLE="<level>:<digits>,..." (a level of "*"
+  // sets every level not listed). A level with no entry keeps the built-in
+  // table below. Digits are clamped to [1, level]; digits == level is the
+  // one-prime-per-digit form rotate2 uses. CERIUM_KS_DNUM_LOC=<d> is the
+  // older probe spelling of "*:<d>".
+  if (current_partition_size == 1) {
+    if (auto d = dnum_override(level)) {
+      return std::pair<uint16_t, uint16_t>(1, *d);
+    }
   }
-
   // # <= 32: 1
   // # <= 42: 2
   // # <= 48: 3
