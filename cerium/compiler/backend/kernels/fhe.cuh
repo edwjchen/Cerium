@@ -40,3 +40,9 @@ static void check_cuda(const char *const file, const int line) {
   }
 }
 #define CHECK_CUDA_ERROR() check_cuda(__FILE__, __LINE__)
+
+#include <cuda_runtime.h>
+#if CUDART_VERSION < 13000
+// CUDA 12.x: the CUDA 13 signature is the _v2 entry point.
+#define cudaGraphAddDependencies(g, f, t, e, n) cudaGraphAddDependencies_v2(g, f, t, e, n)
+#endif
