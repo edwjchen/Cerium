@@ -888,7 +888,7 @@ void Evaluator::fn_bco(
     barrett_ratios[i] =
         base_converters[i]->barrett_ratios_vec_device_.back().get();
     barrett_k[i] = base_converters[i]->barrett_k_vec_device_.back().get();
-    auto mem_size = num_output_bases[i] * num_input_bases[i];
+    auto mem_size = num_output_bases[i] * num_input_bases[i] + 3 * num_input_bases[i];
     mem_size = (mem_size / 32 + 1) * 32;
     mem_size += num_input_bases[i] * 256;
     if (shared_mem_size <= mem_size) {
@@ -970,7 +970,7 @@ void Evaluator::fn_bco(
     barrett_ratios[i] =
         base_converters[i]->barrett_ratios_vec_device_.back().get();
     barrett_k[i] = base_converters[i]->barrett_k_vec_device_.back().get();
-    auto mem_size = num_output_bases[i] * num_input_bases[i];
+    auto mem_size = num_output_bases[i] * num_input_bases[i] + 3 * num_input_bases[i];
     mem_size = (mem_size / 32 + 1) * 32;
     mem_size += num_input_bases[i] * 256;
     if (shared_mem_size <= mem_size) {
@@ -1061,7 +1061,7 @@ std::vector<void *> Evaluator::fn_bco_args(
     barrett_ratios[i] =
         base_converters[i]->barrett_ratios_vec_device_.back().get();
     barrett_k[i] = base_converters[i]->barrett_k_vec_device_.back().get();
-    auto mem_size = num_output_bases[i] * num_input_bases[i];
+    auto mem_size = num_output_bases[i] * num_input_bases[i] + 3 * num_input_bases[i];
     mem_size = (mem_size / 32 + 1) * 32;
     mem_size += num_input_bases[i] * 256;
     if (shared_mem_size <= mem_size) {
@@ -1569,15 +1569,26 @@ void DeviceBaseConverter::set_output_bases(
             input_rns_base_ids_.size(), [&](const auto &J) {
               const std::uint64_t x = seal::util::modulo_uint(
                   std::get<2>(J), input_rns_base_ids_.size(), output_modulus);
-              auto y = seal::util::multiply_uint_mod(x, std::get<1>(J),
-                                                     output_modulus);
+              // [q_hat_i]_p only; [q_hat_i^{-1}]_{q_i} is applied to the input
+              // and reduced mod q_i in the kernel (see fhe_bconv.cuh convert).
               auto idx = std::get<0>(J) +
                          (output_base_idx * input_rns_base_ids_.size());
-              base_change_factors_[idx] = Math::safe_cast<LimbT::Element_t>(y);
+              base_change_factors_[idx] = Math::safe_cast<LimbT::Element_t>(x);
             });
       });
 
-  size_t matrix_size_ = output_rns_base_ids.size() * input_rns_base_ids_.size();
+  size_t num_in = input_rns_base_ids_.size();
+  size_t factor_size_ = output_rns_base_ids.size() * num_in;
+  for (size_t i = 0; i < num_in; i++) {
+    const seal::Modulus &in_modulus = input_rns_bases_->base()[i];
+    base_change_factors_[factor_size_ + i] =
+        Math::safe_cast<LimbT::Element_t>(inv_punctured_product[i]);
+    base_change_factors_[factor_size_ + num_in + i] =
+        Math::safe_cast<LimbT::Element_t>(in_modulus.value());
+    base_change_factors_[factor_size_ + 2 * num_in + i] =
+        Math::safe_cast<LimbT::Element_t>((1ULL << 58) / in_modulus.value());
+  }
+  size_t matrix_size_ = factor_size_ + 3 * num_in;
   // base_change_matrix_.copy_async(base_change_factors_.get(),matrix_size_);
 
   // auto base_change_factors_vec_entry_ = allocate<LimbT::Element_t>(matrix_size_);
