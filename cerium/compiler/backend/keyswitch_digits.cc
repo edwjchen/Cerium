@@ -16,6 +16,8 @@
 #include "cerium/compiler/backend/keyswitch_digits.h"
 
 #include <string>
+#include <cstdlib>
+#include <algorithm>
 
 namespace Cerium {
 namespace Backend {
@@ -549,6 +551,13 @@ get_keyswitch_dnum_aggregation_28bit(uint16_t level, uint32_t mod_partitions,
 std::pair<uint16_t, uint16_t>
 get_keyswitch_dnum_broadcast_28bit(uint16_t level, uint32_t mod_partitions,
                                    uint32_t current_partition_size) {
+  // Probe hook: CERIUM_KS_DNUM_LOC=<d> forces d digits (strided) on the
+  // single-partition broadcast path, for the coarse key-switch error probe.
+  if (const char *e = std::getenv("CERIUM_KS_DNUM_LOC")) {
+    int d = std::atoi(e);
+    if (d > 0 && current_partition_size == 1)
+      return std::pair<uint16_t, uint16_t>(1, std::min<int>(d, level));
+  }
 
   // # <= 32: 1
   // # <= 42: 2
