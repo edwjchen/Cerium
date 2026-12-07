@@ -23,6 +23,14 @@
 
 #include "nccl.h"
 
+#if CUDART_VERSION < 13000
+// CUDA 12.x: the CUDA 13 signatures exist as the _v2 entry points.
+#define cudaGraphAddDependencies(g, f, t, e, n) cudaGraphAddDependencies_v2(g, f, t, e, n)
+#define cudaMemPrefetchAsync(p, c, l, f, s) cudaMemPrefetchAsync_v2(p, c, l, f, s)
+#define cudaMemAdvise(p, c, a, l) cudaMemAdvise_v2(p, c, a, l)
+#endif
+
+
 namespace Cerium {
 namespace Runtime {
 namespace CUDA {
